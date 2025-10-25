@@ -1,0 +1,2 @@
+# encerrar-processos-
+encerrar processos
