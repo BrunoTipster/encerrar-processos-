@@ -1,0 +1,371 @@
+import tkinter as tk
+from tkinter import ttk, messagebox
+import psutil
+import threading
+import time
+
+class ProcessManager:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Gerenciador de Processos")
+        self.root.geometry("1000x600")
+        self.root.configure(bg="#1e1e2e")
+        
+        # Variáveis
+        self.processes = []
+        self.sort_column = "CPU %"
+        self.sort_reverse = True
+        self.running = True
+        
+        # Estilo
+        self.setup_style()
+        
+        # Header
+        self.create_header()
+        
+        # Controles
+        self.create_controls()
+        
+        # Tabela de processos
+        self.create_process_table()
+        
+        # Informações do sistema
+        self.create_system_info()
+        
+        # Iniciar monitoramento
+        self.update_processes()
+        
+        # Fechar aplicação
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+    
+    def setup_style(self):
+        style = ttk.Style()
+        style.theme_use("clam")
+        
+        # Configurar cores
+        style.configure("Treeview",
+                       background="#2b2b3c",
+                       foreground="#cdd6f4",
+                       rowheight=30,
+                       fieldbackground="#2b2b3c",
+                       borderwidth=0)
+        style.map('Treeview', background=[('selected', '#89b4fa')])
+        
+        style.configure("Treeview.Heading",
+                       background="#313244",
+                       foreground="#cdd6f4",
+                       relief="flat",
+                       font=("Segoe UI", 10, "bold"))
+        style.map("Treeview.Heading",
+                 background=[('active', '#45475a')])
+    
+    def create_header(self):
+        header_frame = tk.Frame(self.root, bg="#313244", height=80)
+        header_frame.pack(fill=tk.X, padx=0, pady=0)
+        header_frame.pack_propagate(False)
+        
+        title = tk.Label(header_frame, text="⚡ Gerenciador de Processos",
+                        font=("Segoe UI", 24, "bold"),
+                        bg="#313244", fg="#cdd6f4")
+        title.pack(pady=20)
+    
+    def create_controls(self):
+        control_frame = tk.Frame(self.root, bg="#1e1e2e")
+        control_frame.pack(fill=tk.X, padx=20, pady=10)
+        
+        # Filtro de CPU
+        filter_frame = tk.Frame(control_frame, bg="#1e1e2e")
+        filter_frame.pack(side=tk.LEFT)
+        
+        tk.Label(filter_frame, text="Mostrar apenas CPU >",
+                font=("Segoe UI", 10),
+                bg="#1e1e2e", fg="#cdd6f4").pack(side=tk.LEFT, padx=5)
+        
+        self.cpu_threshold = tk.StringVar(value="1.0")
+        threshold_entry = tk.Entry(filter_frame, textvariable=self.cpu_threshold,
+                                  width=8, font=("Segoe UI", 10),
+                                  bg="#2b2b3c", fg="#cdd6f4",
+                                  insertbackground="#cdd6f4",
+                                  relief=tk.FLAT, bd=5)
+        threshold_entry.pack(side=tk.LEFT, padx=5)
+        
+        tk.Label(filter_frame, text="%",
+                font=("Segoe UI", 10),
+                bg="#1e1e2e", fg="#cdd6f4").pack(side=tk.LEFT)
+        
+        # Botões
+        button_frame = tk.Frame(control_frame, bg="#1e1e2e")
+        button_frame.pack(side=tk.RIGHT)
+        
+        self.kill_btn = tk.Button(button_frame, text="🗙 Encerrar Processo",
+                                 command=self.kill_selected_process,
+                                 font=("Segoe UI", 10, "bold"),
+                                 bg="#f38ba8", fg="#1e1e2e",
+                                 activebackground="#eba0ac",
+                                 relief=tk.FLAT, bd=0,
+                                 padx=20, pady=8,
+                                 cursor="hand2")
+        self.kill_btn.pack(side=tk.LEFT, padx=5)
+        
+        auto_kill_btn = tk.Button(button_frame, text="⚡ Limpar Processos Seguros",
+                                 command=self.kill_safe_processes,
+                                 font=("Segoe UI", 10, "bold"),
+                                 bg="#a6e3a1", fg="#1e1e2e",
+                                 activebackground="#94e2d5",
+                                 relief=tk.FLAT, bd=0,
+                                 padx=20, pady=8,
+                                 cursor="hand2")
+        auto_kill_btn.pack(side=tk.LEFT, padx=5)
+        
+        refresh_btn = tk.Button(button_frame, text="↻ Atualizar",
+                               command=self.force_update,
+                               font=("Segoe UI", 10, "bold"),
+                               bg="#89b4fa", fg="#1e1e2e",
+                               activebackground="#74c7ec",
+                               relief=tk.FLAT, bd=0,
+                               padx=20, pady=8,
+                               cursor="hand2")
+        refresh_btn.pack(side=tk.LEFT, padx=5)
+    
+    def create_process_table(self):
+        table_frame = tk.Frame(self.root, bg="#1e1e2e")
+        table_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
+        
+        # Scrollbar
+        scrollbar = ttk.Scrollbar(table_frame)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        # Treeview
+        columns = ("PID", "Nome", "CPU %", "Memória MB", "Status")
+        self.tree = ttk.Treeview(table_frame, columns=columns,
+                                show="headings", yscrollcommand=scrollbar.set)
+        
+        # Configurar colunas
+        self.tree.heading("PID", text="PID", command=lambda: self.sort_by("PID"))
+        self.tree.heading("Nome", text="Nome do Processo", command=lambda: self.sort_by("Nome"))
+        self.tree.heading("CPU %", text="CPU %", command=lambda: self.sort_by("CPU %"))
+        self.tree.heading("Memória MB", text="Memória (MB)", command=lambda: self.sort_by("Memória MB"))
+        self.tree.heading("Status", text="Status", command=lambda: self.sort_by("Status"))
+        
+        self.tree.column("PID", width=80, anchor=tk.CENTER)
+        self.tree.column("Nome", width=300, anchor=tk.W)
+        self.tree.column("CPU %", width=100, anchor=tk.CENTER)
+        self.tree.column("Memória MB", width=120, anchor=tk.CENTER)
+        self.tree.column("Status", width=100, anchor=tk.CENTER)
+        
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.config(command=self.tree.yview)
+        
+        # Cores alternadas
+        self.tree.tag_configure('high_cpu', background="#8b3a47", foreground="#ffb4c2")
+        self.tree.tag_configure('normal', background="#2b2b3c")
+    
+    def create_system_info(self):
+        info_frame = tk.Frame(self.root, bg="#313244", height=60)
+        info_frame.pack(fill=tk.X, padx=20, pady=(0, 20))
+        info_frame.pack_propagate(False)
+        
+        self.cpu_label = tk.Label(info_frame, text="CPU: 0%",
+                                 font=("Segoe UI", 11, "bold"),
+                                 bg="#313244", fg="#a6e3a1")
+        self.cpu_label.pack(side=tk.LEFT, padx=20, pady=15)
+        
+        self.mem_label = tk.Label(info_frame, text="Memória: 0%",
+                                 font=("Segoe UI", 11, "bold"),
+                                 bg="#313244", fg="#89b4fa")
+        self.mem_label.pack(side=tk.LEFT, padx=20, pady=15)
+        
+        self.process_label = tk.Label(info_frame, text="Processos: 0",
+                                     font=("Segoe UI", 11, "bold"),
+                                     bg="#313244", fg="#f9e2af")
+        self.process_label.pack(side=tk.LEFT, padx=20, pady=15)
+    
+    def update_processes(self):
+        def update():
+            while self.running:
+                try:
+                    threshold = float(self.cpu_threshold.get())
+                except:
+                    threshold = 1.0
+                
+                processes = []
+                for proc in psutil.process_iter(['pid', 'name', 'cpu_percent', 'memory_info', 'status']):
+                    try:
+                        info = proc.info
+                        cpu = info['cpu_percent']
+                        
+                        if cpu >= threshold:
+                            mem_mb = info['memory_info'].rss / 1024 / 1024
+                            processes.append({
+                                'pid': info['pid'],
+                                'name': info['name'],
+                                'cpu': cpu,
+                                'memory': mem_mb,
+                                'status': info['status']
+                            })
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        continue
+                
+                # Ordenar
+                reverse = self.sort_reverse
+                if self.sort_column == "PID":
+                    processes.sort(key=lambda x: x['pid'], reverse=reverse)
+                elif self.sort_column == "Nome":
+                    processes.sort(key=lambda x: x['name'].lower(), reverse=reverse)
+                elif self.sort_column == "CPU %":
+                    processes.sort(key=lambda x: x['cpu'], reverse=reverse)
+                elif self.sort_column == "Memória MB":
+                    processes.sort(key=lambda x: x['memory'], reverse=reverse)
+                else:
+                    processes.sort(key=lambda x: x['status'], reverse=reverse)
+                
+                self.processes = processes
+                self.root.after(0, self.refresh_table)
+                self.root.after(0, self.update_system_info)
+                
+                time.sleep(2)
+        
+        thread = threading.Thread(target=update, daemon=True)
+        thread.start()
+    
+    def refresh_table(self):
+        # Limpar tabela
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        
+        # Adicionar processos
+        for proc in self.processes:
+            tag = 'high_cpu' if proc['cpu'] > 50 else 'normal'
+            self.tree.insert("", tk.END, values=(
+                proc['pid'],
+                proc['name'],
+                f"{proc['cpu']:.1f}",
+                f"{proc['memory']:.1f}",
+                proc['status']
+            ), tags=(tag,))
+    
+    def update_system_info(self):
+        cpu_percent = psutil.cpu_percent(interval=0.1)
+        mem_percent = psutil.virtual_memory().percent
+        process_count = len(psutil.pids())
+        
+        self.cpu_label.config(text=f"CPU: {cpu_percent:.1f}%")
+        self.mem_label.config(text=f"Memória: {mem_percent:.1f}%")
+        self.process_label.config(text=f"Processos: {process_count}")
+    
+    def sort_by(self, column):
+        if self.sort_column == column:
+            self.sort_reverse = not self.sort_reverse
+        else:
+            self.sort_column = column
+            self.sort_reverse = True
+    
+    def force_update(self):
+        self.refresh_table()
+        self.update_system_info()
+    
+    def kill_safe_processes(self):
+        # Lista de processos críticos do Windows que NÃO devem ser encerrados
+        critical_processes = {
+            'system', 'smss.exe', 'csrss.exe', 'wininit.exe', 'services.exe',
+            'lsass.exe', 'winlogon.exe', 'svchost.exe', 'explorer.exe',
+            'dwm.exe', 'taskmgr.exe', 'taskhost.exe', 'taskeng.exe',
+            'spoolsv.exe', 'searchindexer.exe', 'audiodg.exe', 'conhost.exe',
+            'fontdrvhost.exe', 'windefend.exe', 'msmpeng.exe', 'nissrv.exe',
+            'wuauclt.exe', 'trustedinstaller.exe', 'tiworker.exe',
+            'python.exe', 'pythonw.exe', 'cmd.exe', 'powershell.exe',
+            'wsl.exe', 'wslhost.exe', 'sihost.exe', 'ctfmon.exe',
+            'runtimebroker.exe', 'startmenuexperiencehost.exe',
+            'searchapp.exe', 'shellexperiencehost.exe', 'textinputhost.exe'
+        }
+        
+        result = messagebox.askyesno("Confirmar Limpeza Automática",
+                                     "Esta ação irá encerrar processos seguros que:\n\n"
+                                     "✓ Consomem mais de 10% de CPU\n"
+                                     "✓ Não são críticos do Windows\n"
+                                     "✓ Não são do sistema\n\n"
+                                     "⚠️ Aplicativos abertos podem ser fechados!\n\n"
+                                     "Deseja continuar?")
+        
+        if not result:
+            return
+        
+        killed_count = 0
+        failed_count = 0
+        killed_processes = []
+        
+        for proc in psutil.process_iter(['pid', 'name', 'cpu_percent']):
+            try:
+                info = proc.info
+                name = info['name'].lower()
+                cpu = info['cpu_percent']
+                
+                # Verificar se é seguro encerrar
+                if cpu > 10 and name not in critical_processes:
+                    try:
+                        process = psutil.Process(info['pid'])
+                        process.terminate()
+                        killed_processes.append(f"{info['name']} (CPU: {cpu:.1f}%)")
+                        killed_count += 1
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        failed_count += 1
+                        
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        
+        # Aguardar processos terminarem
+        time.sleep(1)
+        
+        # Mostrar resultado
+        if killed_count > 0:
+            msg = f"✅ {killed_count} processo(s) encerrado(s) com sucesso!\n\n"
+            if killed_processes[:5]:  # Mostrar até 5 processos
+                msg += "Processos encerrados:\n" + "\n".join(killed_processes[:5])
+                if len(killed_processes) > 5:
+                    msg += f"\n... e mais {len(killed_processes) - 5}"
+            if failed_count > 0:
+                msg += f"\n\n⚠️ {failed_count} processo(s) não puderam ser encerrados (protegidos)"
+            messagebox.showinfo("Limpeza Concluída", msg)
+        else:
+            messagebox.showinfo("Nenhum Processo Encerrado", 
+                              "Não há processos seguros consumindo mais de 10% de CPU.")
+        
+        self.force_update()
+    
+    def kill_selected_process(self):
+        selected = self.tree.selection()
+        if not selected:
+            messagebox.showwarning("Aviso", "Selecione um processo para encerrar!")
+            return
+        
+        item = self.tree.item(selected[0])
+        pid = int(item['values'][0])
+        name = item['values'][1]
+        
+        result = messagebox.askyesno("Confirmar",
+                                     f"Deseja encerrar o processo?\n\n"
+                                     f"Nome: {name}\n"
+                                     f"PID: {pid}\n\n"
+                                     f"⚠️ Isso pode causar perda de dados!")
+        
+        if result:
+            try:
+                proc = psutil.Process(pid)
+                proc.terminate()
+                messagebox.showinfo("Sucesso", f"Processo {name} (PID: {pid}) encerrado!")
+                self.force_update()
+            except psutil.NoSuchProcess:
+                messagebox.showerror("Erro", "Processo não encontrado!")
+            except psutil.AccessDenied:
+                messagebox.showerror("Erro", "Acesso negado! Execute como administrador.")
+            except Exception as e:
+                messagebox.showerror("Erro", f"Erro ao encerrar processo:\n{str(e)}")
+    
+    def on_closing(self):
+        self.running = False
+        self.root.destroy()
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = ProcessManager(root)
+    root.mainloop()
